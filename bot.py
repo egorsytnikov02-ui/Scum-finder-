@@ -9,10 +9,9 @@ from PIL.ExifTags import TAGS
 import io
 
 # Берем данные из переменных окружения Render
-TOKEN = os.getenv('8934264804:AAHCnozKVd_HICb1BiNgn7SpucQDLsn7t_w')
-ADMIN_ID = os.getenv('ADMIN_ID') # Твой ID в телеграме
-
-bot = telebot.TeleBot(TOKEN)
+TOKEN = os.getenv('BOT_TOKEN')
+ADMIN_ID = os.getenv('ADMIN_ID') # Твой ID в телеграме    
+bot = telebot.TeleBot(TOKEN) 
 app = Flask(__name__)
 
 # Заглушка для Render, чтобы он видел, что сервис жив
