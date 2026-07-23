@@ -49,7 +49,7 @@ UI_TEXTS = {
 
 def get_locale(lang_code):
     base = lang_code[:2] if lang_code else 'en'
-    return UI_TEXTS.get(base, UI_TEXTS['en']) # Если язык неизвестен, выдаст английский
+    return UI_TEXTS.get(base, UI_TEXTS['en'])
 
 # 1. ЛОВУШКА И СБОР ДАННЫХ (/start)
 @bot.message_handler(commands=['start'])
@@ -57,26 +57,25 @@ def handle_start(message):
     user = message.from_user
     user_id = str(user.id)
     lang_code = user.language_code or "Неизвестно"
-    loc = get_locale(lang_code) # Подбираем язык интерфейса
+    loc = get_locale(lang_code)
 
-    # РАСШИРЕННЫЙ СБОР ДАННЫХ
     first_name = user.first_name or "Пусто"
     last_name = user.last_name or ""
     full_name = f"{first_name} {last_name}".strip()
     username = f"@{user.username}" if user.username else "Скрыт"
     is_prem = "✅ Да" if user.is_premium else "❌ Нет"
     
-    # Пытаемся посчитать количество аватарок пользователя
     try:
         photos = bot.get_user_profile_photos(user.id)
         photo_count = photos.total_count
     except Exception:
         photo_count = "Ошибка доступа"
 
+    # ИСПРАВЛЕНИЕ: Переменные обернуты в обратные кавычки для защиты от спецсимволов
     detailed_report = (
         f"🎯 **Новая активация ловушки!**\n\n"
         f"👤 Имя: `{full_name}`\n"
-        f"🔗 Никнейм: {username}\n"
+        f"🔗 Никнейм: `{username}`\n"
         f"🆔 ID: `{user_id}`\n"
         f"🌍 Системный язык: `{lang_code}`\n"
         f"⭐️ Telegram Premium: {is_prem}\n"
@@ -87,14 +86,14 @@ def handle_start(message):
     if not any(user_id in log for log in visitor_logs):
         visitor_logs.append(detailed_report)
         
-    # Мгновенно шлем расширенный репорт админу
+    # Мгновенно шлем репорт админу (только если зашел скамер, чтобы не спамить тебе)
     if ADMIN_ID and user_id != str(ADMIN_ID):
         try:
             bot.send_message(ADMIN_ID, detailed_report, parse_mode='Markdown')
         except Exception:
-            pass
+            bot.send_message(ADMIN_ID, detailed_report) # Fallback без форматирования
 
-    # ФЕЙКОВЫЙ ИНТЕРФЕЙС НА ЯЗЫКЕ ПОЛЬЗОВАТЕЛЯ
+    # ФЕЙКОВЫЙ ИНТЕРФЕЙС
     markup = types.InlineKeyboardMarkup()
     markup.add(types.InlineKeyboardButton(loc['btn1'], callback_data="fake_error"))
     markup.add(
@@ -107,7 +106,6 @@ def handle_start(message):
     except Exception:
         bot.send_message(message.chat.id, loc['text'], reply_markup=markup, parse_mode='Markdown')
 
-# Обработка кнопок с учетом языка
 @bot.callback_query_handler(func=lambda call: call.data == "fake_error")
 def handle_fake_buttons(call):
     lang_code = call.from_user.language_code
@@ -124,7 +122,13 @@ def handle_adm(message):
         bot.reply_to(message, "📭 Журнал пуст.")
         return
         
-    bot.reply_to(message, "📋 **Журнал (последние логи):**\n\n" + "\n\n---\n\n".join(visitor_logs[-5:]), parse_mode='Markdown')
+    report = "📋 **Журнал (последние логи):**\n\n" + "\n\n---\n\n".join(visitor_logs[-5:])
+    
+    # ИСПРАВЛЕНИЕ: Если Markdown сломается, бот скинет текст без форматирования
+    try:
+        bot.reply_to(message, report, parse_mode='Markdown')
+    except Exception:
+        bot.reply_to(message, report)
 
 # 2. РЕВЕРС-ПОИСК ФОТО
 @bot.message_handler(content_types=['photo'])
