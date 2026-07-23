@@ -44,27 +44,16 @@ def get_ip_info(ip):
     return "Не удалось определить геолокацию"
 
 def parse_user_agent(ua_string):
-    """Превращает страшный User-Agent в читаемую модель устройства"""
+    """Превращает User-Agent в читаемую модель и возвращает сырую строку"""
     os_name = "Неизвестная ОС"
     device = "Неизвестное устройство"
-    app = "Браузер / Приложение"
+    app_name = "Браузер / Приложение"
 
     if "Android" in ua_string:
         os_name = "Android"
-        match = re.search(r'\(([^)]+)\)', ua_string)
-        if match:
-            inner = match.group(1)
-            parts = inner.split(';')
-            for p in parts:
-                p = p.strip()
-                # Ищем бренды в строке устройства
-                brands = ['samsung', 'xiaomi', 'redmi', 'poco', 'huawei', 'oppo', 'vivo', 'realme', 'oneplus', 'pixel', 'sm-', 'm2', '220', '230']
-                if any(b in p.lower() for b in brands):
-                    device = p
-                    break
     elif "iPhone" in ua_string or "iPad" in ua_string:
         os_name = "iOS"
-        device = "iPhone / iPad"
+        device = "Apple iPhone / iPad"
     elif "Windows" in ua_string:
         os_name = "Windows PC"
         device = "ПК / Ноутбук"
@@ -73,13 +62,40 @@ def parse_user_agent(ua_string):
         device = "Mac"
 
     if "Telegram" in ua_string:
-        app = "Telegram App"
+        app_name = "Telegram App"
     elif "Chrome" in ua_string:
-        app = "Google Chrome"
+        app_name = "Google Chrome"
     elif "Safari" in ua_string and "Chrome" not in ua_string:
-        app = "Safari"
+        app_name = "Safari"
 
-    return os_name, device, app
+    # Умный поиск по всем скобкам в строке
+    matches = re.findall(r'\(([^)]+)\)', ua_string)
+    brands = [
+        'samsung', 'xiaomi', 'redmi', 'poco', 'huawei', 'oppo', 'vivo', 
+        'realme', 'oneplus', 'pixel', 'sm-', 'm2', '220', '230', '240', 
+        'moto', 'tecno', 'infinix', 'zte', 'nokia', 'asus', 'lenovo', 
+        'cph', 'rmx', 'nx', 'v2', 'itel', 'blackview'
+    ]
+    
+    for match in matches:
+        parts = match.split(';')
+        for p in parts:
+            p = p.strip()
+            # Если находим совпадение по бренду, записываем (но продолжаем искать, чтобы найти самую точную инфу)
+            if any(b in p.lower() for b in brands):
+                device = p
+
+    # Если бот так и не понял бренд, но есть кусок перед словом Build
+    if device == "Неизвестное устройство":
+        for match in matches:
+            if "Build/" in match:
+                parts = match.split(';')
+                for p in parts:
+                    if "Build/" in p:
+                        device = p.split("Build/")[0].strip()
+                        break
+
+    return os_name, device, app_name, ua_string
 
 
 # --- FLASK МАРШРУТЫ ---
@@ -96,9 +112,8 @@ def track_ip():
         
     user_agent = request.headers.get('User-Agent', 'Неизвестно')
     
-    # Обрабатываем данные красиво
     geo_data = get_ip_info(ip)
-    os_sys, model_dev, app_name = parse_user_agent(user_agent)
+    os_sys, model_dev, app_name, raw_ua = parse_user_agent(user_agent)
     
     if ADMIN_ID:
         try:
@@ -108,7 +123,8 @@ def track_ip():
                 f"🌍 **Гео/Провайдер:** {geo_data}\n"
                 f"📱 **ОС:** {os_sys}\n"
                 f"📲 **Модель устройства:** `{model_dev}`\n"
-                f"🌐 **Клиент:** {app_name}"
+                f"🌐 **Клиент:** {app_name}\n\n"
+                f"🔍 **Сырые системные данные (User-Agent):**\n`{raw_ua}`"
             )
             bot.send_message(ADMIN_ID, report, parse_mode='Markdown')
         except Exception:
@@ -293,4 +309,3 @@ if __name__ == "__main__":
     threading.Thread(target=run_bot, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
-        
