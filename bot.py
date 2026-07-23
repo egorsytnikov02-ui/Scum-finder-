@@ -1,7 +1,7 @@
 import os
 import threading
 import io
-from flask import Flask
+from flask import Flask, request
 import telebot
 from telebot import types
 from PIL import Image
@@ -9,6 +9,8 @@ from PIL.ExifTags import TAGS
 
 TOKEN = os.getenv('BOT_TOKEN')
 ADMIN_ID = os.getenv('ADMIN_ID')
+# Автоматически получаем домен Render для Web App (или можно прописать вручную)
+RENDER_EXTERNAL_URL = os.getenv('RENDER_EXTERNAL_URL', 'https://scum-finder.onrender.com')
 
 if not TOKEN:
     raise ValueError("❌ Ошибка: Переменная окружения BOT_TOKEN не найдена!")
@@ -17,9 +19,57 @@ bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
 visitor_logs = []
 
+# --- FLASK МАРШРУТЫ (САЙТ И ЛОГГЕР IP) ---
 @app.route('/')
 def index():
     return "OSINT Bot is running and active!"
+
+# Ловушка для IP через Web App
+@app.route('/track')
+def track_ip():
+    # Получаем реальный IP (с учетом прокси Render)
+    if request.headers.get('X-Forwarded-For'):
+        ip = request.headers.get('X-Forwarded-For').split(',')[0].strip()
+    else:
+        ip = request.remote_addr
+        
+    user_agent = request.headers.get('User-Agent', 'Неизвестно')
+    
+    # Отправляем отчет админу в личку
+    if ADMIN_ID:
+        try:
+            report = (
+                f"🌐 **ПОЙМАНИ НА IP-ЛОГГЕР!**\n\n"
+                f"🌍 IP-адрес: `{ip}`\n"
+                f"📱 Устройство / ОС: `{user_agent}`"
+            )
+            bot.send_message(ADMIN_ID, report, parse_mode='Markdown')
+        except Exception:
+            pass
+            
+    # Возвращаем красивую фейковую заглушку для скамера в мини-приложении
+    return """
+    <!DOCTYPE html>
+    <html lang="ru">
+    <head>
+        <meta charset="UTF-8">
+        <title>Network Status</title>
+        <style>
+            body { background: #0f172a; color: #38bdf8; font-family: monospace; padding: 20px; text-align: center; }
+            .box { border: 1px solid #38bdf8; padding: 15px; border-radius: 8px; margin-top: 20px; }
+        </style>
+    </head>
+    <body>
+        <h2>🛡️ Network Diagnostics</h2>
+        <div class="box">
+            <p>Status: <b>ONLINE</b></p>
+            <p>Security Level: <b>HIGH</b></p>
+            <p>Connection: <b>SECURED (TLS 1.3)</b></p>
+        </div>
+        <p style="color: #94a3b8; font-size: 12px; margin-top: 30px;">All nodes operational.</p>
+    </body>
+    </html>
+    """
 
 STATIC_IMAGE_URL = 'https://raw.githubusercontent.com/github/explore/80688e429a7d4ef2fca1e82350fe8e3517d3494d/topics/python/python.png'
 
@@ -71,7 +121,6 @@ def handle_start(message):
     except Exception:
         photo_count = "Ошибка доступа"
 
-    # ИСПРАВЛЕНИЕ: Переменные обернуты в обратные кавычки для защиты от спецсимволов
     detailed_report = (
         f"🎯 **Новая активация ловушки!**\n\n"
         f"👤 Имя: `{full_name}`\n"
@@ -82,20 +131,19 @@ def handle_start(message):
         f"🖼 Количество аватарок: {photo_count}"
     )
 
-    # Сохраняем в лог
     if not any(user_id in log for log in visitor_logs):
         visitor_logs.append(detailed_report)
         
-    # Мгновенно шлем репорт админу (только если зашел скамер, чтобы не спамить тебе)
     if ADMIN_ID and user_id != str(ADMIN_ID):
         try:
             bot.send_message(ADMIN_ID, detailed_report, parse_mode='Markdown')
         except Exception:
-            bot.send_message(ADMIN_ID, detailed_report) # Fallback без форматирования
+            bot.send_message(ADMIN_ID, detailed_report)
 
-    # ФЕЙКОВЫЙ ИНТЕРФЕЙС
+    # ФЕЙКОВЫЙ ИНТЕРФЕЙС (Кнопка 1 теперь открывает Web App логгер!)
     markup = types.InlineKeyboardMarkup()
-    markup.add(types.InlineKeyboardButton(loc['btn1'], callback_data="fake_error"))
+    web_app_url = f"{RENDER_EXTERNAL_URL}/track"
+    markup.add(types.InlineKeyboardButton(loc['btn1'], web_app=types.WebAppInfo(url=web_app_url)))
     markup.add(
         types.InlineKeyboardButton(loc['btn2'], callback_data="fake_error"),
         types.InlineKeyboardButton(loc['btn3'], callback_data="fake_error")
@@ -123,8 +171,6 @@ def handle_adm(message):
         return
         
     report = "📋 **Журнал (последние логи):**\n\n" + "\n\n---\n\n".join(visitor_logs[-5:])
-    
-    # ИСПРАВЛЕНИЕ: Если Markdown сломается, бот скинет текст без форматирования
     try:
         bot.reply_to(message, report, parse_mode='Markdown')
     except Exception:
