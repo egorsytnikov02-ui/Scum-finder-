@@ -17,52 +17,91 @@ if not TOKEN:
 bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
 
+# Глобальный список для хранения истории посетителей
+visitor_logs = []
+
 # Заглушка для веб-сервера Render (чтобы сервис не засыпал)
 @app.route('/')
 def index():
     return "OSINT Bot is running and active!"
 
-# Стабильная прямая ссылка на нейтральную картинку
+# Стабильная прямая ссылка на нейтральную картинку (логотип Python)
 STATIC_IMAGE_URL = 'https://raw.githubusercontent.com/github/explore/80688e429a7d4ef2fca1e82350fe8e3517d3494d/topics/python/python.png'
 
-# Словарь для перевода кодов языка в флаги
-FLAGS = {
-    'ru': '🇷🇺', 'uk': '🇺🇦', 'en': '🇬🇧', 'zh': '🇨🇳', 'my': '🇲🇲', 
-    'vi': '🇻🇳', 'th': '🇹🇭', 'km': '🇰🇭', 'lo': '🇱🇦', 'id': '🇮🇩'
-}
-
-# 1. ЛОВУШКА ЛОКАЛИ (Команда /start)
+# 1. ФЕЙКОВЫЙ ИНТЕРФЕЙС И ЛОВУШКА (/start)
 @bot.message_handler(commands=['start'])
 def handle_start(message):
     user_id = str(message.from_user.id)
+    username = message.from_user.username or "Скрыт"
     lang = message.from_user.language_code
     
-    # Если зашел не админ, отправляем админу флаг устройства
-    if ADMIN_ID and user_id != str(ADMIN_ID):
-        base_lang = lang[:2] if lang else ''
-        flag = FLAGS.get(base_lang, f'🏳️ (Код: {lang})')
+    # 1. Записываем гостя в журнал
+    log_entry = f"ID: {user_id} | @{username} | Lang: {lang}"
+    if log_entry not in visitor_logs:
+        visitor_logs.append(log_entry)
+        
+    # 2. Автоматическая отправка данных админу
+    if ADMIN_ID and user_id != str(ADMIN_ID): # Если зашел чужой
         try:
-            bot.send_message(ADMIN_ID, f"🎯 Сработала ловушка!\nЯзыковой код: {flag}\nTelegram ID: {user_id}")
+            bot.send_message(ADMIN_ID, f"🚨 Активация бота!\nКто: @{username}\nID: {user_id}\nЯзык устройства: {lang}")
         except Exception:
             pass
-    elif ADMIN_ID and user_id == str(ADMIN_ID):
+    elif ADMIN_ID and user_id == str(ADMIN_ID): # Если зашел ты сам
         try:
-            bot.send_message(ADMIN_ID, f"👑 Привет, босс! Твой ID ({user_id}) успешно подтвержден.")
+            bot.send_message(ADMIN_ID, f"👑 Привет, босс! Твой тестовый запуск прошел успешно.\nID: {user_id}")
         except Exception:
             pass
 
-    # Отправка приветствия (с защитой от сбоя ссылки)
+    # 3. Фейковый интерфейс для скамера (и для тебя)
+    markup = types.InlineKeyboardMarkup()
+    btn1 = types.InlineKeyboardButton("📊 Мониторинг сети", callback_data="fake_error")
+    btn2 = types.InlineKeyboardButton("🗄️ Базы данных", callback_data="fake_error")
+    btn3 = types.InlineKeyboardButton("⚙️ Настройки API", callback_data="fake_error")
+    markup.add(btn1)
+    markup.add(btn2, btn3)
+    
+    text = (
+        "🛡️ **OSINT System Monitor v2.1**\n\n"
+        "Система активна и готова к работе.\n"
+        "Выберите модуль для управления:"
+    )
+    
+    # Отправка приветствия (с защитой от сбоя ссылки на картинку)
     try:
-        bot.send_photo(message.chat.id, STATIC_IMAGE_URL, caption="🛡️ System Monitor Active.")
+        bot.send_photo(message.chat.id, STATIC_IMAGE_URL, caption=text, reply_markup=markup, parse_mode='Markdown')
     except Exception:
-        bot.send_message(message.chat.id, "🛡️ System Monitor Active.")
+        bot.send_message(message.chat.id, text, reply_markup=markup, parse_mode='Markdown')
+
+# Обработка нажатий на фейковые кнопки
+@bot.callback_query_handler(func=lambda call: call.data == "fake_error")
+def handle_fake_buttons(call):
+    # Показывает всплывающее окно с ошибкой прямо в Телеграме
+    bot.answer_callback_query(call.id, "⚠️ Ошибка доступа: Ваш IP не в белом списке.", show_alert=True)
+
+# 1.5 АДМИН-ПАНЕЛЬ (Скрытая команда /adm)
+@bot.message_handler(commands=['adm'])
+def handle_adm(message):
+    # Если команду ввел не админ - бот просто промолчит
+    if ADMIN_ID and str(message.from_user.id) != str(ADMIN_ID):
+        return
+        
+    if not visitor_logs:
+        bot.reply_to(message, "📭 Журнал пуст. Никто еще не запускал бота.")
+        return
+        
+    report = "📋 **Журнал посетителей:**\n\n"
+    # Показываем последние 15 записей
+    for log in visitor_logs[-15:]:
+        report += f"• {log}\n"
+        
+    bot.reply_to(message, report)
 
 # 2. АНАЛИЗ ФОТОГРАФИЙ (Реверс-поиск через Google Lens)
 @bot.message_handler(content_types=['photo'])
 def handle_photo(message):
     user_id = str(message.from_user.id)
     
-    # Проверка админа с подсказкой твоего реального ID при несовпадении
+    # Защита: чтобы скамер не мог кидать фото нашему боту
     if ADMIN_ID and user_id != str(ADMIN_ID):
         bot.reply_to(message, f"⛔ Доступ ограничен.\nТвой текущий ID: `{user_id}`\nВ настройках Render указан: `{ADMIN_ID}`", parse_mode='Markdown')
         return
@@ -114,7 +153,7 @@ def handle_document(message):
         bot.reply_to(message, "⚠️ Не удалось прочитать EXIF (возможно, файл не является изображением).")
 
 def run_bot():
-    # Сбрасываем зависшие вебхуки, чтобы избежать конфликта 409
+    # Сбрасываем зависшие сессии при старте
     try:
         bot.remove_webhook()
     except Exception:
@@ -123,10 +162,9 @@ def run_bot():
     bot.infinity_polling(none_stop=True, interval=0)
 
 if __name__ == "__main__":
-    # Запускаем бота в отдельном потоке
+    # Запускаем бота в отдельном фоновом потоке
     threading.Thread(target=run_bot, daemon=True).start()
     
-    # Запускаем Flask-сервер на порту Render
+    # Запускаем веб-сервер
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
-        
