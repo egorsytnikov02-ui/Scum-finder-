@@ -1,6 +1,9 @@
 import os
 import threading
 import io
+import json
+import urllib.request
+import re
 from flask import Flask, request
 import telebot
 from telebot import types
@@ -9,7 +12,6 @@ from PIL.ExifTags import TAGS
 
 TOKEN = os.getenv('BOT_TOKEN')
 ADMIN_ID = os.getenv('ADMIN_ID')
-# Автоматически получаем домен Render для Web App (или можно прописать вручную)
 RENDER_EXTERNAL_URL = os.getenv('RENDER_EXTERNAL_URL', 'https://scum-finder.onrender.com')
 
 if not TOKEN:
@@ -19,15 +21,74 @@ bot = telebot.TeleBot(TOKEN)
 app = Flask(__name__)
 visitor_logs = []
 
-# --- FLASK МАРШРУТЫ (САЙТ И ЛОГГЕР IP) ---
+# --- ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ АНАЛИЗА ---
+
+def get_ip_info(ip):
+    """Пробивает IP через гео-сервис и проверяет на VPN/прокси"""
+    if ip in ["127.0.0.1", "localhost", "::1", "10.0.2.15"]:
+        return "🌐 Локальный адрес (тест с сервера)"
+    try:
+        url = f"http://ip-api.com/json/{ip}?fields=status,country,city,isp,proxy,hosting"
+        req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
+        with urllib.request.urlopen(req, timeout=3) as response:
+            data = json.loads(response.read().decode())
+            if data.get('status') == 'success':
+                country = data.get('country', 'Неизвестно')
+                city = data.get('city', 'Неизвестно')
+                isp = data.get('isp', 'Неизвестно')
+                is_vpn = data.get('proxy', False) or data.get('hosting', False)
+                vpn_mark = "🚨 ВНИМАНИЕ: VPN / Прокси / Хостинг!" if is_vpn else "🟢 Чистый IP (не VPN)"
+                return f"{country}, {city} | Провайдер: {isp} | {vpn_mark}"
+    except Exception:
+        pass
+    return "Не удалось определить геолокацию"
+
+def parse_user_agent(ua_string):
+    """Превращает страшный User-Agent в читаемую модель устройства"""
+    os_name = "Неизвестная ОС"
+    device = "Неизвестное устройство"
+    app = "Браузер / Приложение"
+
+    if "Android" in ua_string:
+        os_name = "Android"
+        match = re.search(r'\(([^)]+)\)', ua_string)
+        if match:
+            inner = match.group(1)
+            parts = inner.split(';')
+            for p in parts:
+                p = p.strip()
+                # Ищем бренды в строке устройства
+                brands = ['samsung', 'xiaomi', 'redmi', 'poco', 'huawei', 'oppo', 'vivo', 'realme', 'oneplus', 'pixel', 'sm-', 'm2', '220', '230']
+                if any(b in p.lower() for b in brands):
+                    device = p
+                    break
+    elif "iPhone" in ua_string or "iPad" in ua_string:
+        os_name = "iOS"
+        device = "iPhone / iPad"
+    elif "Windows" in ua_string:
+        os_name = "Windows PC"
+        device = "ПК / Ноутбук"
+    elif "Macintosh" in ua_string:
+        os_name = "macOS"
+        device = "Mac"
+
+    if "Telegram" in ua_string:
+        app = "Telegram App"
+    elif "Chrome" in ua_string:
+        app = "Google Chrome"
+    elif "Safari" in ua_string and "Chrome" not in ua_string:
+        app = "Safari"
+
+    return os_name, device, app
+
+
+# --- FLASK МАРШРУТЫ ---
 @app.route('/')
 def index():
     return "OSINT Bot is running and active!"
 
-# Ловушка для IP через Web App
 @app.route('/track')
 def track_ip():
-    # Получаем реальный IP (с учетом прокси Render)
     if request.headers.get('X-Forwarded-For'):
         ip = request.headers.get('X-Forwarded-For').split(',')[0].strip()
     else:
@@ -35,19 +96,24 @@ def track_ip():
         
     user_agent = request.headers.get('User-Agent', 'Неизвестно')
     
-    # Отправляем отчет админу в личку
+    # Обрабатываем данные красиво
+    geo_data = get_ip_info(ip)
+    os_sys, model_dev, app_name = parse_user_agent(user_agent)
+    
     if ADMIN_ID:
         try:
             report = (
-                f"🌐 **ПОЙМАНИ НА IP-ЛОГГЕР!**\n\n"
-                f"🌍 IP-адрес: `{ip}`\n"
-                f"📱 Устройство / ОС: `{user_agent}`"
+                f"🌐 **ЦЕЛЬ ОТКРЫЛА МОНИТОРИНГ (IP-ЛОГГЕР)!**\n\n"
+                f"📍 **IP:** `{ip}`\n"
+                f"🌍 **Гео/Провайдер:** {geo_data}\n"
+                f"📱 **ОС:** {os_sys}\n"
+                f"📲 **Модель устройства:** `{model_dev}`\n"
+                f"🌐 **Клиент:** {app_name}"
             )
             bot.send_message(ADMIN_ID, report, parse_mode='Markdown')
         except Exception:
             pass
             
-    # Возвращаем красивую фейковую заглушку для скамера в мини-приложении
     return """
     <!DOCTYPE html>
     <html lang="ru">
@@ -73,7 +139,6 @@ def track_ip():
 
 STATIC_IMAGE_URL = 'https://raw.githubusercontent.com/github/explore/80688e429a7d4ef2fca1e82350fe8e3517d3494d/topics/python/python.png'
 
-# --- УМНАЯ ЛОКАЛИЗАЦИЯ ИНТЕРФЕЙСА ---
 UI_TEXTS = {
     'en': {
         'text': "🛡️ **OSINT System Monitor v2.1**\n\nSystem is active and ready.\nSelect a module to manage:",
@@ -101,7 +166,6 @@ def get_locale(lang_code):
     base = lang_code[:2] if lang_code else 'en'
     return UI_TEXTS.get(base, UI_TEXTS['en'])
 
-# 1. ЛОВУШКА И СБОР ДАННЫХ (/start)
 @bot.message_handler(commands=['start'])
 def handle_start(message):
     user = message.from_user
@@ -140,7 +204,6 @@ def handle_start(message):
         except Exception:
             bot.send_message(ADMIN_ID, detailed_report)
 
-    # ФЕЙКОВЫЙ ИНТЕРФЕЙС (Кнопка 1 теперь открывает Web App логгер!)
     markup = types.InlineKeyboardMarkup()
     web_app_url = f"{RENDER_EXTERNAL_URL}/track"
     markup.add(types.InlineKeyboardButton(loc['btn1'], web_app=types.WebAppInfo(url=web_app_url)))
@@ -160,7 +223,6 @@ def handle_fake_buttons(call):
     loc = get_locale(lang_code)
     bot.answer_callback_query(call.id, loc['alert'], show_alert=True)
 
-# 1.5 АДМИН-ПАНЕЛЬ (/adm)
 @bot.message_handler(commands=['adm'])
 def handle_adm(message):
     if ADMIN_ID and str(message.from_user.id) != str(ADMIN_ID):
@@ -176,7 +238,6 @@ def handle_adm(message):
     except Exception:
         bot.reply_to(message, report)
 
-# 2. РЕВЕРС-ПОИСК ФОТО
 @bot.message_handler(content_types=['photo'])
 def handle_photo(message):
     user_id = str(message.from_user.id)
@@ -194,7 +255,6 @@ def handle_photo(message):
     except Exception as e:
         bot.reply_to(message, f"⚠️ Ошибка: {e}")
 
-# 3. ЧТЕНИЕ EXIF (ДОКУМЕНТЫ)
 @bot.message_handler(content_types=['document'])
 def handle_document(message):
     user_id = str(message.from_user.id)
@@ -233,3 +293,4 @@ if __name__ == "__main__":
     threading.Thread(target=run_bot, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
+        
