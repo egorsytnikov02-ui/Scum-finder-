@@ -1,107 +1,93 @@
-import asyncio
-import logging
 import os
 import io
+import threading
+import telebot
+from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 from urllib.parse import urlparse
 from PIL import Image, ExifTags
-from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import Command, CommandStart
-from aiogram.utils.keyboard import InlineKeyboardBuilder
-from aiohttp import web
+from flask import Flask
 
-# Токен будет браться из переменных окружения Render
+# Токен берется из переменных окружения Render
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-
-logging.basicConfig(level=logging.INFO)
-bot = Bot(token=BOT_TOKEN)
-dp = Dispatcher()
-
+bot = telebot.TeleBot(BOT_TOKEN)
+app = Flask(__name__)
 
 # --- Генерация клавиатуры ---
 def get_main_keyboard():
-    builder = InlineKeyboardBuilder()
-    # Активная кнопка
-    builder.button(text="📝 Создать заявку (Записаться)", callback_data="btn_create_ticket")
-    # Кнопки-заглушки
-    builder.button(text="📋 Мои заявки", callback_data="btn_dummy")
-    builder.button(text="❓ Частые вопросы", callback_data="btn_dummy")
-    builder.button(text="📞 Связь с оператором", callback_data="btn_dummy")
-    
-    # Настраиваем отображение кнопок (1 в первом ряду, 1 во втором, 2 в третьем)
-    builder.adjust(1, 1, 2)
-    return builder.as_markup()
+    markup = InlineKeyboardMarkup()
+    # Активная кнопка (1 ряд)
+    markup.row(InlineKeyboardButton("📝 Создать заявку (Записаться)", callback_data="btn_create_ticket"))
+    # Кнопка-заглушка (2 ряд)
+    markup.row(InlineKeyboardButton("📋 Мои заявки", callback_data="btn_dummy"))
+    # Кнопки-заглушки (3 ряд)
+    markup.row(
+        InlineKeyboardButton("❓ Частые вопросы", callback_data="btn_dummy"),
+        InlineKeyboardButton("📞 Связь", callback_data="btn_dummy")
+    )
+    return markup
 
 
 # --- Обработчики интерфейса ---
-
-@dp.message(CommandStart())
-async def cmd_start(message: types.Message):
+@bot.message_handler(commands=['start'])
+def cmd_start(message):
     welcome_text = (
         "Здравствуйте!\n"
         "Добро пожаловать в систему бронирования и поддержки.\n\n"
         "Выберите нужное действие в меню ниже:"
     )
-    # Отправляем только текст и клавиатуру (без картинок)
-    await message.answer(welcome_text, reply_markup=get_main_keyboard())
+    bot.send_message(message.chat.id, welcome_text, reply_markup=get_main_keyboard())
 
 
-@dp.callback_query(F.data == "btn_create_ticket")
-async def process_create_ticket(callback: types.CallbackQuery):
-    await callback.message.answer("Опишите вашу проблему или детали для записи в одном сообщении, и оператор свяжется с вами.")
-    await callback.answer() # Убирает часики загрузки на кнопке
+@bot.callback_query_handler(func=lambda call: call.data == "btn_create_ticket")
+def process_create_ticket(call):
+    bot.send_message(call.message.chat.id, "Опишите вашу проблему или детали для записи в одном сообщении, и оператор свяжется с вами.")
+    bot.answer_callback_query(call.id)
 
 
-@dp.callback_query(F.data == "btn_dummy")
-async def process_dummy_buttons(callback: types.CallbackQuery):
-    await callback.message.answer("Раздел временно недоступен или находится на обслуживании. Пожалуйста, воспользуйтесь созданием новой заявки.")
-    await callback.answer()
+@bot.callback_query_handler(func=lambda call: call.data == "btn_dummy")
+def process_dummy_buttons(call):
+    bot.send_message(call.message.chat.id, "Раздел временно недоступен или находится на обслуживании. Пожалуйста, воспользуйтесь созданием новой заявки.")
+    bot.answer_callback_query(call.id)
 
 
 # --- Скрытый функционал (OSINT) ---
-
-@dp.message(Command("check"))
-async def cmd_check(message: types.Message):
+@bot.message_handler(commands=['check'])
+def cmd_check(message):
     args = message.text.split(maxsplit=1)
     if len(args) < 2:
-        await message.answer("⚠️ Использование: /check https://example.com")
+        bot.send_message(message.chat.id, "⚠️ Использование: /check https://example.com")
         return
     
     url = args[1]
     try:
         parsed_url = urlparse(url)
         domain = parsed_url.netloc or parsed_url.path
-        
         report = (
             f"🔍 Скрытый отчет по домену: {domain}\n"
             f"Протокол: {parsed_url.scheme if parsed_url.scheme else 'Не указан'}\n"
             f"Длина URL: {len(url)} символов"
         )
-        await message.answer(report)
-    except Exception as e:
-        await message.answer("⚠️ Ошибка парсинга ссылки.")
+        bot.send_message(message.chat.id, report)
+    except Exception:
+        bot.send_message(message.chat.id, "⚠️ Ошибка парсинга ссылки.")
 
 
-@dp.message(F.document)
-async def handle_document_exif(message: types.Message):
-    # Работает только если отправить документ и написать /exif в описании
+@bot.message_handler(content_types=['document'])
+def handle_document_exif(message):
     if not message.caption or not message.caption.startswith("/exif"):
-        # Если прислали просто документ без команды - игнорируем или пишем отмазку
-        # await message.answer("Документ прикреплен к вашей заявке.") 
         return
 
-    await message.answer("⏳ Извлечение EXIF...")
+    bot.send_message(message.chat.id, "⏳ Извлечение EXIF...")
     
     try:
-        file_id = message.document.file_id
-        file = await bot.get_file(file_id)
-        file_bytes = io.BytesIO()
-        await bot.download_file(file.file_path, file_bytes)
+        file_info = bot.get_file(message.document.file_id)
+        downloaded_file = bot.download_file(file_info.file_path)
         
-        image = Image.open(file_bytes)
+        image = Image.open(io.BytesIO(downloaded_file))
         exif_data = image.getexif()
         
         if not exif_data:
-            await message.answer("⚠️ EXIF-данные не найдены.")
+            bot.send_message(message.chat.id, "⚠️ EXIF-данные не найдены.")
             return
             
         exif_report = "📊 Извлеченные метаданные:\n"
@@ -114,36 +100,25 @@ async def handle_document_exif(message: types.Message):
         if len(exif_report) > 4000:
             exif_report = exif_report[:4000] + "\n...[ОБРЕЗАНО]"
             
-        await message.answer(exif_report)
+        bot.send_message(message.chat.id, exif_report)
         
-    except Exception as e:
-        await message.answer("⚠️ Ошибка чтения файла. Нужен оригинальный JPEG/TIFF.")
+    except Exception:
+        bot.send_message(message.chat.id, "⚠️ Ошибка чтения файла. Нужен оригинальный JPEG/TIFF.")
 
 
-# --- Настройка Web-сервера для Render (остается без изменений) ---
+# --- Настройка Web-сервера для Render (Flask) ---
+@app.route('/', methods=['GET'])
+def ping():
+    return "Bot is running via Flask!", 200
 
-async def handle_ping(request):
-    return web.Response(text="Bot is running successfully!")
-
-async def web_server():
-    app = web.Application()
-    app.router.add_get("/", handle_ping)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    
-    port = int(os.getenv("PORT", 8080))
-    site = web.TCPSite(runner, '0.0.0.0', port)
-    await site.start()
-
-async def main():
-    if not BOT_TOKEN:
-        logging.error("Токен бота не найден!")
-        return
-
-    await asyncio.gather(
-        dp.start_polling(bot),
-        web_server()
-    )
+def run_flask():
+    port = int(os.environ.get("PORT", 8080))
+    app.run(host="0.0.0.0", port=port)
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    # Запускаем Flask в отдельном потоке, чтобы Render видел открытый порт
+    flask_thread = threading.Thread(target=run_flask)
+    flask_thread.start()
+    
+    # Запускаем бота
+    bot.infinity_polling()
